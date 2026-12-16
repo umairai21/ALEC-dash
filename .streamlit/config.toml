@@ -6,6 +6,9 @@ showEmailPrompt = false  # don't ask for an email on the first start
 [browser]
 gatherUsageStats = false
 
+[logger]
+hideWelcomeMessage = true  # also turns off Streamlit's "Help agents write better apps" popup
+
 [client]
 toolbarMode = "minimal"
 
