@@ -15,7 +15,7 @@ def only_our_schema(name, type_, parent_names):
 if context.is_offline_mode():
     raise SystemExit("Offline migrations are not supported.")
 
-with make_engine(get_settings().database_url).connect() as connection:
+with make_engine(get_settings().database_url, search_path="public").connect() as connection:
     connection.execute(text(f"CREATE SCHEMA IF NOT EXISTS {SCHEMA}"))
     connection.commit()
     context.configure(connection=connection, target_metadata=metadata, include_schemas=True,

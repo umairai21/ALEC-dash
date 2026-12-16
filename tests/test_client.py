@@ -106,6 +106,14 @@ def test_stops_before_using_up_the_shared_daily_quota():
     assert len(requests) == 2  # login and the first GET only
 
 
+def test_continues_after_the_daily_quota_resets():
+    past = format_datetime(datetime.now(timezone.utc) - timedelta(minutes=1), usegmt=True)
+    client, _, _ = make_client(
+        [ok(X_RateLimit_Remaining_Day="20000", X_RateLimit_Reset_Day=past), ok()])
+    client.get("systems")
+    assert client.get("systems") == "x"
+
+
 def test_pauses_when_the_shared_minute_quota_is_low():
     client, _, waits = make_client([ok(X_RateLimit_Remaining_Minute="30"), ok()])
     client.get("systems")

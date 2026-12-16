@@ -1,15 +1,20 @@
-"""Commands: solar check-systems, solar db-size"""
+"""The 'solar' command. Run 'solar --help' to see what it can do."""
 
 import argparse
+import logging
 import sys
 from collections import Counter
 from datetime import datetime, time, timedelta
+from logging.handlers import RotatingFileHandler
 from zoneinfo import ZoneInfo
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from solar.config import ConfigError, Settings, get_settings
+from solar.backup import BackupError, make_backup
+from solar.collector import Collector
+from solar.config import PROJECT_DIR, ConfigError, Settings, get_settings
 from solar.db.store import database_size, log_api_usage, make_engine
+from solar.scheduler import run
 from solar.vcom.bulk import SOURCE, SYSTEM_DEVICE, parse_bulk
 from solar.vcom.client import VcomClient, VcomError, VcomForbidden
 
@@ -69,21 +74,65 @@ def check_systems(settings: Settings) -> int:
     return 1 if failed else 0
 
 
+def set_up_logging() -> None:
+    folder = PROJECT_DIR / "logs"
+    folder.mkdir(exist_ok=True)
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
+        handlers=[logging.StreamHandler(),
+                  RotatingFileHandler(folder / "solar.log", maxBytes=2_000_000, backupCount=3,
+                                      encoding="utf-8")])
+    for noisy in ("httpx", "httpcore", "apscheduler"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+
+
 def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(prog="solar")
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("check-systems", help="show what each system returns (read-only)")
+    commands.add_parser("run", help="keep the data up to date until you press Ctrl+C")
+    backfill = commands.add_parser("backfill", help="load history; safe to stop and repeat")
+    backfill.add_argument("--days", type=int, help="days of detailed data (default: from .env)")
+    commands.add_parser("update", help="load the newest data once")
+    commands.add_parser("sync-sites", help="reload sites, inverters and tariffs")
+    commands.add_parser("backup", help="save a copy of the database")
+    commands.add_parser("check-systems", help="show what each system returns")
     commands.add_parser("db-size", help="show the current database size")
-    command = parser.parse_args().command
+    args = parser.parse_args()
     try:
         settings = get_settings()
-        if command == "check-systems":
+        engine = make_engine(settings.database_url)
+        if args.command == "check-systems":
             sys.exit(check_systems(settings))
-        with make_engine(settings.database_url).connect() as conn:
-            print(f"Database size: {database_size(conn)}")
-    except (ConfigError, VcomError) as error:
+        if args.command == "backup":
+            print(f"Backup saved: {make_backup(settings)}")
+            return
+        if args.command == "db-size":
+            with engine.connect() as conn:
+                print(f"Database size: {database_size(conn)}")
+            return
+        set_up_logging()
+        with VcomClient(settings) as client:
+            collector = Collector(client, engine, settings)
+            if args.command == "run":
+                run(collector, engine, settings)
+            elif args.command == "sync-sites":
+                collector.sync_sites()
+            elif args.command == "update":
+                collector.update_live()
+                collector.update_recent_daily()
+                collector.refresh_analytics()
+            elif args.command == "backfill":
+                collector.sync_sites()
+                collector.update_expected()
+                collector.backfill_daily()
+                collector.backfill(args.days or settings.backfill_days)
+                collector.update_live()
+                collector.refresh_analytics()
+    except (ConfigError, VcomError, BackupError) as error:
         sys.exit(str(error))
+    except KeyboardInterrupt:
+        sys.exit("Stopped.")
     except SQLAlchemyError as error:
         sys.exit(f"Database error ({type(error).__name__}). Is PostgreSQL running, "
                  "and has 'alembic upgrade head' been run?")

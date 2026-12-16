@@ -31,6 +31,11 @@ sites = Table(
     Column("commissioning_date", Date),
     Column("tariff", Numeric(10, 4)),  # currency per kWh
     Column("currency", Text),
+    Column("latitude", Float),
+    Column("longitude", Float),
+    Column("interval_seconds", Integer),  # how often the site reports: 300 or 900
+    Column("last_data_at", DateTime(timezone=True)),  # newest data VCOM has received
+    Column("checked_at", DateTime(timezone=True)),  # when we last asked
     Column("metadata", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
     _now("updated_at"),
 )
@@ -72,6 +77,17 @@ daily_totals = Table(
     Column("day", Date, primary_key=True),  # the site's local day
     Column("value", Float, nullable=False),
     _now("ingested_at"),
+    _site_key(),
+)
+
+# VCOM's simulated energy per month. Not every site has one.
+monthly_expected = Table(
+    "monthly_expected", metadata,
+    Column("source", Text, primary_key=True),
+    Column("system_key", Text, primary_key=True),
+    Column("month", Date, primary_key=True),
+    Column("kwh", Float, nullable=False),
+    _now("updated_at"),
     _site_key(),
 )
 

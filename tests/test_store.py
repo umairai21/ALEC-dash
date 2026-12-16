@@ -1,36 +1,17 @@
-"""Database tests on real PostgreSQL.
-
-Everything happens in a temporary schema inside one transaction that is rolled
-back, so the real tables are never touched.
-"""
+"""Writing to PostgreSQL: no duplicates, correct times."""
 
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import func, select, text
-from sqlalchemy.exc import OperationalError
+from sqlalchemy import func, select
 
-from solar.config import ConfigError, get_settings
-from solar.db.models import SCHEMA, api_usage_log, measurements, metadata, sites
-from solar.db.store import log_api_usage, make_engine, upsert
+from solar.db.models import api_usage_log, measurements, sites
+from solar.db.store import log_api_usage, upsert
 
-TEST_SCHEMA = "solar_test"
-
-
-@pytest.fixture
-def conn():
-    try:
-        connection = make_engine(get_settings().database_url).connect()
-    except (ConfigError, OperationalError):
-        pytest.skip("local database not available")
-    with connection:
-        connection = connection.execution_options(schema_translate_map={SCHEMA: TEST_SCHEMA})
-        connection.execute(text(f"CREATE SCHEMA {TEST_SCHEMA}"))
-        metadata.create_all(connection)
-        upsert(connection, sites, [{"source": "vcom", "system_key": "ABCDE", "name": "Test",
-                                    "timezone": "Asia/Dubai"}])
-        yield connection
-        connection.rollback()
+@pytest.fixture(autouse=True)
+def site(conn):
+    upsert(conn, sites, [{"source": "vcom", "system_key": "ABCDE", "name": "Test",
+                          "timezone": "Asia/Dubai"}])
 
 
 def row(value, minute=0, device="system"):

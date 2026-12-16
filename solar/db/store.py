@@ -5,16 +5,17 @@ from datetime import datetime, timezone
 from sqlalchemy import Connection, Engine, Table, create_engine, func, text
 from sqlalchemy.dialects.postgresql import insert
 
-from solar.db.models import api_usage_log
+from solar.db.models import SCHEMA, api_usage_log
 
 BATCH_SIZE = 2_000  # PostgreSQL allows at most 65,535 parameters per statement
 
 
-def make_engine(database_url: str) -> Engine:
+def make_engine(database_url: str, search_path: str = SCHEMA) -> Engine:
     url = database_url.replace("postgresql://", "postgresql+psycopg://", 1)
     # Fix the session to UTC: this PC's PostgreSQL has a different default.
     return create_engine(url, hide_parameters=True,
-                         connect_args={"options": "-c timezone=UTC", "connect_timeout": 10})
+                         connect_args={"options": f"-c timezone=UTC -c search_path={search_path}",
+                                       "connect_timeout": 10})
 
 
 def upsert(conn: Connection, table: Table, rows: list[dict]) -> int:

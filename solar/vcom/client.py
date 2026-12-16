@@ -4,6 +4,7 @@ The only public request method is get(). The single POST in this file is the
 OAuth login, which changes nothing in VCOM.
 """
 
+import logging
 import time
 from collections import deque
 from datetime import datetime, timezone
@@ -12,6 +13,8 @@ from email.utils import parsedate_to_datetime
 import httpx
 
 from solar.config import Settings
+
+log = logging.getLogger(__name__)
 
 BASE_URL = "https://api.meteocontrol.de/v2/"
 MAX_ATTEMPTS = 5
@@ -46,6 +49,7 @@ class VcomClient:
         self.remaining_day: int | None = None
         self._remaining_minute: int | None = None
         self._minute_reset: datetime | None = None
+        self._day_reset: datetime | None = None
         self._http = httpx.Client(base_url=BASE_URL, timeout=60, transport=transport,
                                   headers={"X-API-KEY": settings.api_key})
 
@@ -109,10 +113,13 @@ class VcomClient:
                     wait = 60.0 if is_login else max(wait, self._seconds_to_minute_reset())
                     self._remaining_minute = None  # this wait already covers it
             if attempt < MAX_ATTEMPTS:
+                log.warning("%s: %s, trying again in %.0f s", path, problem, wait)
                 self._sleep(wait)
         raise VcomError(f"{path}: gave up after {MAX_ATTEMPTS} attempts ({problem})")
 
     def _wait_for_turn(self) -> None:
+        if self._day_reset and datetime.now(timezone.utc) >= self._day_reset:
+            self.remaining_day = self._day_reset = None  # a new quota day has started
         if self.remaining_day is not None and self.remaining_day <= self._settings.daily_reserve:
             raise DailyBudgetReached(f"Stopped: only {self.remaining_day} VCOM calls left today")
         # The whole shared key is nearly out of calls for this minute.
@@ -128,6 +135,12 @@ class VcomClient:
         self._recent_calls.append(self._clock())
 
     def _read_limits(self, response: httpx.Response) -> None:
+        def moment(name: str) -> datetime | None:
+            try:
+                return parsedate_to_datetime(response.headers[name])
+            except (KeyError, ValueError):
+                return None
+
         def number(name: str) -> int | None:
             value = response.headers.get(name, "")
             return int(value) if value.isdigit() else None
@@ -137,10 +150,8 @@ class VcomClient:
             self.remaining_day = remaining_day
             self.limit_day = number("X-RateLimit-Limit-Day")
         self._remaining_minute = number("X-RateLimit-Remaining-Minute")
-        try:
-            self._minute_reset = parsedate_to_datetime(response.headers["X-RateLimit-Reset-Minute"])
-        except (KeyError, ValueError):
-            self._minute_reset = None
+        self._minute_reset = moment("X-RateLimit-Reset-Minute")
+        self._day_reset = moment("X-RateLimit-Reset-Day")
 
     def _seconds_to_minute_reset(self) -> float:
         if self._minute_reset is None:

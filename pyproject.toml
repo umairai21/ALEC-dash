@@ -3,7 +3,8 @@ name = "solar"
 version = "0.1.0"
 description = "Solar monitoring: VCOM data in a local PostgreSQL database"
 requires-python = ">=3.12"
-dependencies = ["httpx>=0.28", "psycopg[binary]>=3.2", "SQLAlchemy>=2.0", "alembic>=1.16", "tzdata"]
+dependencies = ["httpx>=0.28", "psycopg[binary]>=3.2", "SQLAlchemy>=2.0", "alembic>=1.16", "tzdata",
+                "APScheduler>=3.10,<4", "streamlit>=1.50", "altair>=5", "pandas>=2"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
