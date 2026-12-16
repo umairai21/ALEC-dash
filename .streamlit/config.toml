@@ -6,9 +6,18 @@ showEmailPrompt = false  # don't ask for an email on the first start
 [browser]
 gatherUsageStats = false
 
+[client]
+toolbarMode = "minimal"
+
 [theme]
 base = "light"
 primaryColor = "#257de0"
-
-[client]
-toolbarMode = "minimal"
+backgroundColor = "#f5f7fa"
+secondaryBackgroundColor = "#ffffff"
+textColor = "#191919"
+borderColor = "#e2e6ec"
+showWidgetBorder = true
+baseRadius = "10px"
+headingFontSizes = ["2rem", "1.4rem", "1.2rem", "1.1rem"]
+metricValueFontSize = "1.7rem"
+metricValueFontWeight = 600
