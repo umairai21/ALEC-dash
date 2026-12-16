@@ -1,0 +1,14 @@
+[server]
+address = "localhost"  # only this PC can open the dashboard
+port = 8501
+showEmailPrompt = false  # don't ask for an email on the first start
+
+[browser]
+gatherUsageStats = false
+
+[theme]
+base = "light"
+primaryColor = "#257de0"
+
+[client]
+toolbarMode = "minimal"
