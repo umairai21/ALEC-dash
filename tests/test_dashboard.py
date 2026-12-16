@@ -97,13 +97,65 @@ def test_chart_data_matches_the_daily_totals():
     assert not weekly_output("").duplicated(["name", "time"]).any()
 
 
-def test_every_alert_has_advice():
+def test_drill_down_from_year_to_day():
+    from data import Period, sub_period
+    period = Period("All time", date(2000, 1, 1), date(2026, 12, 16))
+    year = sub_period(period, pd.Timestamp("2026-01-01"), "%Y")
+    assert (year.start, year.end) == (date(2026, 1, 1), date(2026, 12, 16))
+    month = sub_period(year, pd.Timestamp("2026-11-01"), "%b %Y")
+    assert (month.start, month.end) == (date(2026, 11, 1), date(2026, 11, 30))
+    assert sub_period(month, pd.Timestamp("2026-11-12"), "%d %b").is_one_day
+
+
+def test_opened_drill_downs_have_no_errors():
+    from data import get_sites, make_period, sub_period
+    site = get_sites().iloc[0]
+    recent, old = date.today() - pd.Timedelta(days=5), date.today() - pd.Timedelta(days=300)
+    for day in (recent, old):
+        app = AppTest.from_file(str(DASHBOARD / "insights.py"), default_timeout=60)
+        period = make_period("Last 90 days")
+        for path_site in ("", site["name"]):  # all sites on that day, then one site
+            app.session_state["lost-energy-drill"] = {
+                "start": ("", period.start, period.end), "site": path_site,
+                "path": [sub_period(period, pd.Timestamp(day), "%d %b")]}
+            app.session_state["inverters-picked"] = (site["system_key"], site["name"], day)
+            app.session_state["dust-week"] = (site["name"], str(day))
+            app.run()
+            assert not app.exception, app.exception
+
+
+def test_explanations_give_the_same_results_as_the_database():
+    from data import losses, query, site_history
+    from explain import trend_line
+    end = date.today() - pd.Timedelta(days=1)
+    days = losses(end - pd.Timedelta(days=89), end)
+    expected = days["kwp"] * days["sunlight"] * days["normal_ratio"]
+    assert list(expected) == pytest.approx(list(days["expected"]))
+    for trend in query("SELECT * FROM site_trends").itertuples():
+        history = site_history(trend.system_key, 60).dropna(subset="output_ratio")
+        _, slope, average = trend_line(history[history["all_on"]], "output_ratio")
+        assert 100 * 30 * slope / average == pytest.approx(trend.output_pct_per_month)
+
+
+def test_every_alert_has_advice_and_evidence():
     from advice import ADVICE
     migration = DASHBOARD.parent / "migrations" / "versions" / "0002_analytics.py"
     kinds = re.findall(r"SELECT '(?:critical|warning)'(?: AS severity)?, '([^']+)'",
                        migration.read_text(encoding="utf-8"))
     assert len(kinds) == 9
     assert set(kinds) == set(ADVICE)
+
+
+def test_evidence_for_every_kind_of_alert():
+    def page():
+        from advice import ADVICE, evidence
+        from data import get_sites
+        import streamlit as st
+        for number, kind in enumerate(ADVICE):
+            with st.container(key=f"kind-{number}"):
+                evidence(kind, get_sites()["system_key"].iloc[0])
+    app = AppTest.from_function(page, default_timeout=60).run()
+    assert not app.exception, app.exception
 
 
 @pytest.mark.parametrize("raw, label", [

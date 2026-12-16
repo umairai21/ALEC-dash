@@ -22,7 +22,9 @@ VCOM API --(read-only)--> collector --> PostgreSQL --> SQL views --> dashboard
 - `solar/collector.py` copies data into the database; `solar/scheduler.py` decides when.
 - `solar/db/` defines the tables and writes to them.
 - `migrations/` holds every change to the tables, and the SQL views with the analytics.
-- `dashboard/` is the Streamlit dashboard. It only reads from the database.
+- `dashboard/` is the Streamlit dashboard. It only reads from the database. `drill.py` holds the
+  drill-downs, `explain.py` the step-by-step calculations, and `maps.py` the maps. The background
+  of the maps is loaded from CARTO over the internet; everything else works offline.
 
 | When | What the collector does |
 |---|---|

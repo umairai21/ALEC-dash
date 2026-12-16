@@ -3,9 +3,12 @@
 import pandas as pd
 import streamlit as st
 
-from data import (energy, energy_history, get_sites, inverter_days, number, query,
+import explain
+from data import (ALL_SITES, Period, energy, get_sites, inverter_days, number, query, site_key,
                   weekly_output)
-from ui import (INVERTER_STATUS, card, download, energy_bars, header, inverter_map, output_line,
+from drill import energy_drill, open_day, picked_day
+from maps import AMBER, GREEN, RED, site_map
+from ui import (INVERTER_STATUS, card, close_button, download, header, inverter_map, output_line,
                 period_dropdown, ranking, show, stop_without_data, table)
 
 LONG_PERIODS = ["Last 7 days", "Last 30 days", "Last 90 days", "This month", "Last month",
@@ -18,14 +21,15 @@ def answer(text: str) -> None:
     st.info(text, icon=":material/lightbulb:")
 
 
+@st.fragment
 def lost_energy() -> None:
     left, _ = st.columns([1, 2])
     with left:
         period = period_dropdown("lost", "Last 90 days", LONG_PERIODS)
-    data = query("""SELECT name, sum(energy_kwh) AS actual, sum(expected_kwh) AS expected,
+    data = query("""SELECT name, system_key, sum(energy_kwh) AS actual, sum(expected_kwh) AS expected,
                            sum(lost_kwh) AS lost, sum(lost_aed) AS aed
                     FROM site_losses WHERE day BETWEEN :start AND :end
-                    GROUP BY name ORDER BY lost DESC""", start=period.start, end=period.end)
+                    GROUP BY name, system_key ORDER BY lost DESC""", start=period.start, end=period.end)
     if data.empty:
         st.info("No finished days in this period.")
         return
@@ -35,17 +39,44 @@ def lost_energy() -> None:
     else:
         answer(f"**About {energy(lost)} was lost.** {worst['name']} lost the most: "
                f"{energy(worst['lost'])}, or {100 * worst['lost'] / lost:.0f}% of the total.")
-    left, right = st.columns(2)
+
+    def open_site(picked: dict) -> None:
+        st.session_state["lost-site"] = picked["name"]
+
+    left, right = st.columns([2, 3])
     with left, card("lost-sites", height="stretch"):
         st.markdown("#### Lost energy per site")
+        st.caption(":material/touch_app: Click a site, here or on the map, to look inside it.")
         large = worst["lost"] >= 10_000
         show(ranking(data.assign(lost=data["lost"] / (1000 if large else 1)), "lost",
-                     "MWh lost" if large else "kWh lost", 1 if large else 0))
-    with right, card("lost-time", height="stretch"):
-        st.markdown("#### Actual and expected energy")
-        history, time_format = energy_history(period, "")
-        show(energy_bars(history, time_format, height=268))
-    with st.expander("See the numbers, and how this is worked out"):
+                     "MWh lost" if large else "kWh lost", 1 if large else 0, pick=True, row_height=56),
+             "lost-ranking", open_site)
+    with right, card("lost-map", height="stretch"):
+        st.markdown("#### Where it was lost")
+        st.caption("Larger circles lost more. Green lost under 3% of its expected energy, orange "
+                   "3 to 10%, and red more than 10%.")
+        share = data["lost"] / data["expected"]
+        site_map("lost-map", data.assign(
+            size=data["lost"] / max(lost, 1),
+            color=[RED if part >= 0.1 else AMBER if part >= 0.03 else GREEN for part in share],
+            text=[f"{energy(kwh)} lost\n{part:.0%} of expected"
+                  for kwh, part in zip(data["lost"], share)]), open_site)
+
+    chosen = st.session_state.get("lost-site")
+    if chosen not in set(data["name"]):
+        chosen = None
+    with card("lost-time"):
+        with st.container(horizontal=True, vertical_alignment="center"):
+            st.markdown(f"#### Actual and expected energy: {chosen or 'all sites'}")
+            if chosen:
+                st.button("Show all sites", icon=":material/arrow_back:",
+                          on_click=lambda: st.session_state.pop("lost-site", None))
+        energy_drill("lost-energy", period,
+                     site_key(data, chosen) if chosen else "", chosen or ALL_SITES)
+    with st.expander("How we worked this out, step by step"):
+        example = explain.site_choice("lost", list(data["name"]), chosen or worst["name"])
+        explain.lost_energy(site_key(data, example), period)
+    with st.expander("See the numbers"):
         view = pd.DataFrame({
             "Site": data["name"], "Actual (kWh)": data["actual"],
             "Expected (kWh)": data["expected"],
@@ -56,12 +87,9 @@ def lost_energy() -> None:
         table(view, {"Actual (kWh)": WHOLE, "Expected (kWh)": WHOLE, "Lost (kWh)": WHOLE,
                      "Actual vs expected": PERCENT})
         download(view, "lost energy")
-        st.markdown("Expected energy is the site's size × satellite sunlight × what the site "
-                    "normally makes with that sunlight (its middle value over the last year). "
-                    "Only days at least 10% below expected count as lost. It's an estimate: "
-                    "season, dust and weather also play a part.")
 
 
+@st.fragment
 def inverters() -> None:
     data = query("SELECT *, name AS inverter FROM inverter_performance "
                  "ORDER BY pct_of_median NULLS LAST, site_name")
@@ -73,15 +101,21 @@ def inverters() -> None:
         answer(f"**{len(parts)} of {len(data)} need a look now:** {'; '.join(parts[:4])}.")
     else:
         answer(f"**All fine now.** None of the {len(data)} inverters is weak or silent.")
-    st.caption("The last 90 days. Each square is one day. Darker blue means more energy, and "
-               "orange means the inverter made nothing that day.")
-    days = inverter_days("")
+    st.caption(":material/touch_app: The last 90 days. Click a day to open it. Darker blue means "
+               "more energy, and orange means the inverter made nothing that day.")
+    sites, days = get_sites(), inverter_days("")
     for index, (name, rows) in enumerate(days.groupby("name", sort=False)):
         if index % 2 == 0:
             columns = st.columns(2)
         with columns[index % 2], card(f"map-{index}", height="stretch"):
             st.markdown(f"**{name}**")
-            show(inverter_map(rows, days["yield"].max()))
+            show(inverter_map(rows, days["yield"].max(), pick=True), f"inverters-{index}",
+                 open_day("inverters", site_key(sites, name), name))
+    picked_day("inverters")
+    with st.expander("How we worked this out, step by step"):
+        names = list(sites["name"])
+        default = data["site_name"].iloc[0] if len(silent) or len(weak) else names[0]
+        explain.inverters(site_key(sites, explain.site_choice("inverters", names, default)))
     with st.expander("See the numbers"):
         view = pd.DataFrame({
             "Site": data["site_name"], "Inverter": data["inverter"],
@@ -99,8 +133,9 @@ def inverters() -> None:
         download(view, "inverters")
 
 
+@st.fragment
 def dust() -> None:
-    data = query("""SELECT s.name, t.output_pct_per_month AS output
+    data = query("""SELECT s.name, s.system_key, t.output_pct_per_month AS output
                     FROM sites s LEFT JOIN site_trends t USING (source, system_key)
                     ORDER BY s.kwp DESC""")
     falling = data[data["output"] < -5]
@@ -113,7 +148,14 @@ def dust() -> None:
     st.caption("Each week of the last year, compared with what the site normally makes with the "
                "same sunlight (100%). A slow fall can mean dust. A sudden drop usually means "
                "equipment was off. Season and weather also play a part.")
+    st.caption(":material/touch_app: Click a point to see the days of that week.")
     weeks = weekly_output("")
+
+    def open_week(name: str):
+        def opened(picked: dict) -> None:
+            st.session_state["dust-week"] = (name, picked["id"])
+        return opened
+
     for start in range(0, len(data), 3):
         for column, site in zip(st.columns(3), data.iloc[start:start + 3].itertuples()):
             with column, card(f"dust-{site.Index}", height="stretch"):
@@ -122,18 +164,32 @@ def dust() -> None:
                 if rows.empty:
                     st.info("Not enough data yet.")
                 else:
-                    show(output_line(rows))
+                    show(output_line(rows, pick=True), f"dust-{site.Index}", open_week(site.name))
                 st.caption("Not enough normal days for a trend" if pd.isna(site.output) else
                            f"{site.output:+.1f}% a month over the last 60 days, without days when "
                            "equipment was off")
+    if st.session_state.get("dust-week"):
+        name, week = st.session_state["dust-week"]
+        start = pd.Timestamp(week).date()
+        with card("dust-days"):
+            st.markdown(f"#### {name}, the week of {start:%d %B %Y}")
+            close_button("dust-week")
+            energy_drill("dust-energy", Period("that week", start,
+                                               start + pd.Timedelta(days=6)),
+                         site_key(data, name), name)
+    with st.expander("How we worked this out, step by step"):
+        names = list(data["name"])
+        default = falling["name"].iloc[0] if len(falling) else names[0]
+        explain.trend(site_key(data, explain.site_choice("dust", names, default)))
 
 
+@st.fragment
 def data_quality() -> None:
     data = query("""
-        SELECT name, avg(completeness_pct) AS received,
+        SELECT name, system_key, avg(completeness_pct) AS received,
                count(*) FILTER (WHERE pr > 110) AS impossible_pr,
                100 * avg(sensor_ratio) AS sensor
-        FROM site_daily WHERE day >= current_date - 30 GROUP BY name ORDER BY name""")
+        FROM site_daily WHERE day >= current_date - 30 GROUP BY 1, 2 ORDER BY name""")
     bad = data[(data["sensor"] < 60) | (data["sensor"] > 140) | (data["impossible_pr"] > 0)]
     gaps = data[data["received"] < 95]
     if bad.empty and gaps.empty:
@@ -153,6 +209,11 @@ def data_quality() -> None:
              "Sensor vs satellite": PERCENT})
         st.caption("Over the last 30 finished days. Sensors normally show 70 to 100% of the "
                    "satellite value in winter. A PR above 110% isn't possible.")
+    with st.expander("How we worked this out, step by step"):
+        default = bad["name"].iloc[0] if len(bad) else data["name"].iloc[0]
+        key = site_key(data, explain.site_choice("quality", list(data["name"]), default))
+        explain.sensor(key)
+        explain.readings(key)
 
 
 def vcom_estimate() -> None:

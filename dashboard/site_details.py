@@ -3,41 +3,17 @@
 import pandas as pd
 import streamlit as st
 
+import explain
 from advice import alert_cards
-from data import (REFRESH_SECONDS, age, energy, energy_history, get_alerts, get_sites,
-                  inverter_days, number, period_totals, power_curve, query, site_key,
-                  sunlight_curve, weekly_output, year_comparison)
-from ui import (INVERTER_STATUS, ORANGE, card, change, curve, download, energy_bars, header,
-                inverter_map, output_line, period_dropdown, show, site_dropdown, status_badge,
-                stop_without_data, table, year_bars)
+from data import (REFRESH_SECONDS, age, energy, get_alerts, get_sites, inverter_days, number,
+                  period_totals, query, site_key, weekly_output, year_comparison)
+from drill import energy_drill, open_day, picked_day
+from ui import (INVERTER_STATUS, card, change, curve, header, inverter_map, output_line,
+                period_dropdown, show, site_dropdown, status_badge, stop_without_data, table,
+                year_bars)
 
 
-def production(period, key: str, name: str) -> None:
-    if period.is_one_day:
-        power, sunlight = power_curve(period.start, key), sunlight_curve(period.start, key)
-        if power.empty:
-            st.info("No detailed data for this day. Detailed data goes back about 90 days.")
-            return
-        st.markdown(f"#### Power, {period.start:%A %d %B}")
-        show(curve(power, "kw", "kW", day=period.start))
-        if len(sunlight):
-            st.markdown("#### Sunlight on the panels")
-            st.caption("Power should follow the same shape as the sunlight. If sunlight is high "
-                       "and power is low, something is wrong.")
-            show(curve(sunlight, "sunlight", "W/m²", ORANGE, 200, day=period.start))
-        return
-    data, time_format = energy_history(period, key)
-    if data.empty:
-        st.info("No finished days in this period.")
-        return
-    st.markdown(f"#### Energy, {period.label.lower()}")
-    st.caption("The gray marks show what this site normally makes with the same sunlight.")
-    show(energy_bars(data, time_format))
-    download(data.rename(columns={"time": "Date", "actual": "Actual kWh",
-                                  "expected": "Expected kWh"}), f"{name} energy")
-
-
-def inverters(key: str) -> None:
+def inverters(key: str, name: str) -> None:
     st.caption("An inverter turns the panels' power into usable electricity. If one stops, its "
                "part of the site produces nothing.")
     data = query("""
@@ -69,12 +45,16 @@ def inverters(key: str) -> None:
     days = inverter_days(key)
     if len(days):
         st.markdown("#### The last 90 days")
-        st.caption("Each square is one day. Darker blue means more energy, and orange means the "
-                   "inverter made nothing that day.")
-        show(inverter_map(days, days["yield"].max()))
+        st.caption(":material/touch_app: Click a day to open it. Darker blue means more energy, "
+                   "and orange means the inverter made nothing that day.")
+        show(inverter_map(days, days["yield"].max(), pick=True), f"map-{key}",
+             open_day(f"map-{key}", key, name))
+        picked_day(f"map-{key}")
+    with st.expander("How do we decide whether an inverter is weak?"):
+        explain.inverters(key)
 
 
-def health(key: str) -> None:
+def health(key: str, name: str) -> None:
     data = query("""SELECT day AS time, pr, availability FROM site_daily
                     WHERE system_key = :key AND day >= current_date - 91 ORDER BY day""", key=key)
     data["time"] = pd.to_datetime(data["time"])
@@ -85,22 +65,29 @@ def health(key: str) -> None:
                    "then the sunlight sensor is wrong.")
         if data["pr"].notna().any():
             show(curve(data.dropna(subset="pr"), "pr", "PR (%)", height=240, time_format="%d %b",
-                       digits=1))
+                       digits=1, pick=True), f"pr-{key}", open_day(f"health-{key}", key, name))
     with right:
         st.markdown("#### Availability")
         st.caption("How much of the time the site was able to produce. It should stay close to "
                    "100%, so a drop means equipment was off.")
         if data["availability"].notna().any():
             show(curve(data.dropna(subset="availability"), "availability", "Availability (%)",
-                       height=240, time_format="%d %b", digits=1))
+                       height=240, time_format="%d %b", digits=1, pick=True),
+                 f"availability-{key}", open_day(f"health-{key}", key, name))
         else:
             st.info("VCOM has no availability figures for this site.")
+    st.caption(":material/touch_app: Click a point in either chart to open that day.")
+    picked_day(f"health-{key}")
     weeks = weekly_output(key)
     if len(weeks):
         st.markdown("#### Output for the same sunlight")
         st.caption("Each week compared with what this site normally makes (100%). A slow fall can "
                    "mean dusty panels, and a sudden drop usually means equipment was off.")
         show(output_line(weeks, height=220))
+        with st.expander("How is this worked out?"):
+            explain.trend(key)
+    with st.expander("Can the sunlight sensor be trusted?"):
+        explain.sensor(key)
 
 
 @st.fragment(run_every=REFRESH_SECONDS)
@@ -142,14 +129,17 @@ def page() -> None:
               f"Alerts ({len(alerts)})" if len(alerts) else "Alerts"]
     tabs = st.tabs(labels)
     with tabs[0], card("production"):
-        production(period, key, name)
+        energy_drill("site-energy", period, key, name)
+        if not period.is_one_day:
+            with st.expander("How do we know what's normal, and what was lost?"):
+                explain.lost_energy(key, period)
     with tabs[0], card("years"):
         st.markdown("#### Compared with the year before")
         show(year_bars(year_comparison(key), height=240))
     with tabs[1], card("inverters"):
-        inverters(key)
+        inverters(key, name)
     with tabs[2], card("health"):
-        health(key)
+        health(key, name)
     with tabs[3]:
         alert_cards(alerts, show_site=False)
 

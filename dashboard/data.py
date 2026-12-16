@@ -302,3 +302,66 @@ def weekly_output(key: str) -> pd.DataFrame:
           AND l.day < date_trunc('week', current_date)
           AND (:key = '' OR l.system_key = :key)
         GROUP BY 1, 2 HAVING count(*) >= 5 ORDER BY 1, 2""", key=key)
+
+
+# --- Queries behind the drill-downs and explanations -------------------------
+
+def locations() -> pd.DataFrame:
+    return query("SELECT name, system_key, latitude, longitude FROM sites "
+                 "WHERE latitude IS NOT NULL AND longitude IS NOT NULL ORDER BY latitude DESC")
+
+
+def losses(start: date, end: date, key: str = "") -> pd.DataFrame:
+    """Every finished day, with each number used to work out the lost energy."""
+    return query("""
+        SELECT l.name, l.system_key, l.day, d.kwp, d.sunlight_kwh_m2 AS sunlight,
+               r.normal_ratio, l.energy_kwh AS actual, l.expected_kwh AS expected,
+               l.lost_kwh AS lost, 100 * l.energy_kwh / nullif(l.expected_kwh, 0) AS percent
+        FROM site_losses l JOIN site_daily d USING (source, system_key, day)
+        JOIN site_reference r USING (source, system_key)
+        WHERE l.day BETWEEN :start AND :end AND (:key = '' OR l.system_key = :key)
+        ORDER BY l.day, l.name""", start=start, end=end, key=key)
+
+
+def inverter_power(day: date, key: str) -> pd.DataFrame:
+    """Power of each inverter every 15 minutes, as a % of the size of its panels."""
+    return query("""
+        SELECT to_timestamp(floor(extract(epoch FROM m.timestamp_utc) / 900) * 900) AS time,
+               d.name AS inverter, avg(m.value) / 10 / nullif(d.kwp, 0) AS percent
+        FROM measurements m JOIN sites s USING (source, system_key)
+        JOIN devices d USING (source, system_key, device_id)
+        WHERE m.abbreviation = 'P_AC' AND m.resolution = 'interval' AND m.system_key = :key
+          AND m.timestamp_utc >= CAST(:day AS timestamp) AT TIME ZONE s.timezone
+          AND m.timestamp_utc < (CAST(:day AS timestamp) + interval '1 day') AT TIME ZONE s.timezone
+        GROUP BY 1, d.name, d.kwp ORDER BY d.name, 1""", day=str(day), key=key)
+
+
+def site_history(key: str, days: int) -> pd.DataFrame:
+    """The daily ratios behind 'normal output', the dust trend and the sensor check."""
+    return query("""
+        SELECT day, output_ratio, sunlight_kwh_m2 AS satellite, sensor_kwh_m2 AS sensor,
+               sensor_ratio, completeness_pct AS received,
+               coalesce(availability, 100) >= 99 AS all_on
+        FROM site_daily WHERE system_key = :key AND day >= current_date - CAST(:days AS int)
+        ORDER BY day""", key=key, days=days)
+
+
+def month_by_site(month: date) -> pd.DataFrame:
+    """Energy of each site in one month, and in the same month a year earlier."""
+    return query("""
+        SELECT name, sum(energy_kwh) FILTER (WHERE day >= CAST(:month AS date)) AS latest,
+               sum(energy_kwh) FILTER (WHERE day < CAST(:month AS date)) AS before
+        FROM site_daily
+        WHERE date_trunc('month', day::timestamp)
+              IN (CAST(:month AS timestamp), CAST(:month AS timestamp) - interval '1 year')
+        GROUP BY 1 ORDER BY latest DESC NULLS LAST""", month=str(month))
+
+
+def sub_period(period: Period, first: pd.Timestamp, time_format: str) -> Period:
+    """The day, month or year behind one bar of energy_history, kept inside the period."""
+    if time_format == "%d %b":
+        return Period(f"{first:%d %b %Y}", first.date(), first.date())
+    length = pd.DateOffset(months=1) if time_format == "%b %Y" else pd.DateOffset(years=1)
+    last = (first + length - pd.Timedelta(days=1)).date()
+    return Period(f"{first:{time_format}}", max(first.date(), period.start),
+                  min(last, period.end))

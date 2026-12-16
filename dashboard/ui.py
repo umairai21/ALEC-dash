@@ -1,5 +1,7 @@
 """Building blocks for the pages: dropdowns, cards and charts."""
 
+from html import escape
+
 import altair as alt
 import pandas as pd
 import streamlit as st
@@ -7,6 +9,7 @@ import streamlit as st
 from data import ALL_SITES, PERIODS, Period, make_period, today
 
 BLUE, ORANGE, GRAY, INK = "#257de0", "#f47230", "#8a8a8a", "#191919"
+SERIES = [BLUE, ORANGE, "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2"]
 STATUS = {  # status: (text, color, icon)
     "Online": ("Online", "green", ":material/check_circle:"),
     "Delayed": ("Data delayed", "orange", ":material/schedule:"),
@@ -22,6 +25,13 @@ STYLE = """<style>
     background: #ffffff; border-radius: 14px; box-shadow: 0 1px 3px rgba(16, 24, 40, 0.07);}
 [data-testid="stMetricLabel"] p {color: #5b6472;}
 [data-testid="stProgressBarTrack"] {background: #e6ebf2;}
+.steps {display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0 8px;}
+.steps div {background: #f5f7fa; border: 1px solid #e2e6ec; border-radius: 10px;
+            padding: 8px 14px;}
+.steps div.result {background: #eaf3fe; border-color: #b5d4f8;}
+.steps small {display: block; color: #5b6472; font-size: 0.8rem;}
+.steps b {font-size: 1.1rem; font-weight: 600;}
+.steps span {font-size: 1.3rem; color: #5b6472;}
 </style>"""
 
 
@@ -84,25 +94,75 @@ def table(data: pd.DataFrame, columns: dict | None = None) -> None:
     st.dataframe(data, hide_index=True, width="stretch", column_config=columns or {})
 
 
-def download(data: pd.DataFrame, name: str) -> None:
+def download(data: pd.DataFrame, name: str, key: str | None = None) -> None:
     st.download_button("Download for Excel", data.to_csv(index=False).encode("utf-8-sig"),
-                       f"{name}.csv", "text/csv", icon=":material/download:")
+                       f"{name}.csv", "text/csv", icon=":material/download:", key=key)
+
+
+def steps(*parts) -> None:
+    """A calculation in boxes. Each part is a sign, or a (label, value) pair; the last is
+    the result."""
+    html = []
+    for index, part in enumerate(parts):
+        if isinstance(part, str):
+            html.append(f"<span>{part}</span>")
+        else:
+            style = ' class="result"' if index == len(parts) - 1 else ""
+            html.append(f"<div{style}><small>{escape(part[0])}</small>"
+                        f"<b>{escape(part[1])}</b></div>")
+    st.html(f'<div class="steps">{"".join(html)}</div>')
+
+
+def close_button(state_name: str) -> None:
+    """Closes something that stays open as long as st.session_state[state_name] is set."""
+    st.button("Close", key=f"{state_name}-close", icon=":material/close:",
+              on_click=lambda: st.session_state.pop(state_name, None))
 
 
 # --- Charts ------------------------------------------------------------------
 
-def show(chart) -> None:
-    st.altair_chart(chart.properties(background="#ffffff"), width="stretch")
+def show(chart, key: str = "", on_pick=None) -> None:
+    """Draw a chart. With 'on_pick', clicking it calls on_pick(values of the clicked item).
+    The chart must then be made with pick=True."""
+    chart = chart.properties(background="#ffffff")
+    if on_pick is None:
+        st.altair_chart(chart, width="stretch")
+        return
+    # A new key after each click forgets the selection, so the same bar can be clicked again.
+    counter = f"{key}-clicks"
+    widget = f"{key}-{st.session_state.setdefault(counter, 0)}"
+
+    def clicked() -> None:
+        picked = st.session_state[widget]["selection"].get("pick")
+        if picked:
+            st.session_state[counter] += 1
+            on_pick(picked[0])
+
+    st.altair_chart(chart, width="stretch", key=widget, on_select=clicked,
+                    selection_mode="pick")
+
+
+def click_area(base: alt.Chart, *fields: str) -> alt.Chart:
+    """An invisible layer over the whole band of a bar, so that small bars are easy to click."""
+    return base.mark_rect(opacity=0.001, color="#ffffff", cursor="pointer").add_params(
+        alt.selection_point(name="pick", fields=list(fields)))
+
+
+def click_nearest(points: alt.Chart) -> alt.Chart:
+    """Makes the nearest point of a line clickable. The data needs a text column 'id'."""
+    return points.add_params(alt.selection_point(name="pick", fields=["id"], nearest=True))
 
 
 def curve(data: pd.DataFrame, value: str, title: str, color: str = BLUE, height: int = 260,
-          time_format: str = "%H:%M", digits: int = 0, day=None) -> alt.LayerChart:
+          time_format: str = "%H:%M", digits: int = 0, day=None,
+          pick: bool = False) -> alt.LayerChart:
     """A line over time with a light fill. With 'day', the axis covers that whole day."""
     scale = alt.Undefined
     if day is not None:
         # With a time part, browsers read these as local time instead of UTC.
         scale = alt.Scale(domain=[f"{day}T05:00:00", f"{day}T20:00:00"], clamp=True)
         data = data[data["time"].between(f"{day} 05:00", f"{day} 20:00")]
+    data = data.assign(id=data["time"].dt.strftime("%Y-%m-%d"))
     hover = alt.selection_point(nearest=True, on="pointerover", fields=["time"], empty=False)
     base = alt.Chart(data).encode(
         x=alt.X("time:T", title=None, scale=scale,
@@ -114,15 +174,17 @@ def curve(data: pd.DataFrame, value: str, title: str, color: str = BLUE, height:
         opacity=alt.condition(hover, alt.value(1), alt.value(0)),
         tooltip=[alt.Tooltip("time:T", title="Time", format="%d %b %Y, %H:%M" if day else "%d %b %Y"),
                  alt.Tooltip(f"{value}:Q", title=title, format=f",.{digits}f")]).add_params(hover)
-    return (area + points).properties(height=height)
+    return (area + (click_nearest(points) if pick else points)).properties(height=height)
 
 
-def energy_bars(data: pd.DataFrame, time_format: str, height: int = 300) -> alt.LayerChart:
+def energy_bars(data: pd.DataFrame, time_format: str, height: int = 300,
+                pick: bool = False) -> alt.LayerChart:
     """Blue bars for actual energy and a gray mark for the expected energy."""
     large = data["actual"].max() >= 10_000
     unit, factor = ("MWh", 1000) if large else ("kWh", 1)
     digits = 1 if large else 0
     data = data.assign(label=data["time"].dt.strftime(time_format),
+                       id=data["time"].dt.strftime("%Y-%m-%d"),
                        actual=data["actual"] / factor, expected=data["expected"] / factor,
                        bar="Actual", mark="Expected")
     names = ["Actual", "Expected"] if data["expected"].notna().any() else ["Actual"]
@@ -143,45 +205,68 @@ def energy_bars(data: pd.DataFrame, time_format: str, height: int = 300) -> alt.
         chart += base.transform_filter("isValid(datum.expected)").mark_tick(
             thickness=3, bandSize=24 if len(data) < 20 else 12).encode(
             y="expected:Q", color=alt.Color("mark:N", scale=colors, legend=legend))
+    if pick:
+        chart += click_area(base, "id")
     return chart.properties(height=height)
 
 
-def ranking(data: pd.DataFrame, value: str, title: str, digits: int = 2) -> alt.LayerChart:
-    """Horizontal bars, highest first, with the value written at the end."""
+def ranking(data: pd.DataFrame, value: str, title: str, digits: int = 2,
+            pick: bool = False, label: str = "name", line: float | None = None,
+            row_height: int = 38) -> alt.LayerChart:
+    """Horizontal bars, highest first, with the value written at the end. 'line' adds a
+    dashed line at that value."""
+    data = data.sort_values(value, ascending=False)
+    highest = max(float(data[value].max()), line or 0)
     base = alt.Chart(data).encode(
-        y=alt.Y("name:N", sort="-x", title=None, axis=alt.Axis(labelLimit=200, ticks=False)),
-        x=alt.X(f"{value}:Q", title=title, axis=alt.Axis(tickCount=5),
-                scale=alt.Scale(domain=[0, float(data[value].max()) * 1.12 or 1])),
-        tooltip=[alt.Tooltip("name:N", title="Site"),
+        y=alt.Y(f"{label}:N", sort=list(data[label]), title=None,
+                axis=alt.Axis(labelLimit=200, ticks=False)),
+        tooltip=[alt.Tooltip(f"{label}:N", title="Name"),
                  alt.Tooltip(f"{value}:Q", title=title, format=f",.{digits}f")])
-    return (base.mark_bar(color=BLUE, cornerRadiusEnd=4, height=18)
-            + base.mark_text(align="left", dx=6, color=INK).encode(
-                text=alt.Text(f"{value}:Q", format=f",.{digits}f"))
-            ).properties(height=38 * len(data) + 40)
+    x = alt.X(f"{value}:Q", title=title, axis=alt.Axis(tickCount=5),
+              scale=alt.Scale(domain=[0, highest * 1.18 or 1]))
+    chart = (base.mark_bar(color=BLUE, cornerRadiusEnd=4, height=18).encode(x=x)
+             + base.mark_text(align="left", dx=6, color=INK).encode(
+                 x=x, text=alt.Text(f"{value}:Q", format=f",.{digits}f")))
+    if line is not None:
+        chart += alt.Chart(pd.DataFrame({"x": [line]})).mark_rule(
+            color=INK, strokeDash=[4, 4]).encode(x="x:Q")
+    if pick:
+        chart += click_area(base, label)
+    return chart.properties(height=row_height * len(data) + 40)
 
 
-def year_bars(data: pd.DataFrame, height: int = 280) -> alt.Chart:
+def year_bars(data: pd.DataFrame, height: int = 280, pick: bool = False) -> alt.LayerChart:
     """Two bars per month: the last 12 months and the year before."""
     names = {"before": "Year before", "latest": "Last 12 months"}
-    data = data.assign(label=data["time"].dt.strftime("%b %Y"))
+    data = data.assign(label=data["time"].dt.strftime("%b %Y"),
+                       id=data["time"].dt.strftime("%Y-%m-%d"))
     bars = data.melt("label", list(names), "period", "kwh").dropna()
     bars = bars.assign(period=bars["period"].map(names), mwh=bars["kwh"] / 1000)
     order = list(names.values())
-    return alt.Chart(bars).mark_bar(cornerRadiusEnd=3).encode(
-        x=alt.X("label:N", sort=list(data["label"]), title=None,
-                scale=alt.Scale(paddingInner=0.25),
-                axis=alt.Axis(labelAngle=0, labelOverlap=True, ticks=False)),
+    x = alt.X("label:N", sort=list(data["label"]), title=None,
+              scale=alt.Scale(paddingInner=0.25),
+              axis=alt.Axis(labelAngle=0, labelOverlap=True, ticks=False))
+    chart = alt.layer(alt.Chart(bars).mark_bar(cornerRadiusEnd=3).encode(
+        x=x,
         xOffset=alt.XOffset("period:N", sort=order, scale=alt.Scale(paddingInner=0.1)),
         y=alt.Y("mwh:Q", title="MWh", axis=alt.Axis(minExtent=44, tickCount=5)),
         color=alt.Color("period:N", sort=order, legend=alt.Legend(orient="top", title=None),
                         scale=alt.Scale(domain=order, range=["#b9c0ca", BLUE])),
         tooltip=[alt.Tooltip("label:N", title="Month"), alt.Tooltip("period:N", title="Bar"),
-                 alt.Tooltip("mwh:Q", title="MWh", format=",.1f")]).properties(height=height)
+                 alt.Tooltip("mwh:Q", title="MWh", format=",.1f")]))
+    if pick:
+        months = data.assign(latest=data["latest"] / 1000, before=data["before"] / 1000)
+        chart += click_area(alt.Chart(months).encode(x=x, tooltip=[
+            alt.Tooltip("label:N", title="Month"),
+            alt.Tooltip("latest:Q", title="MWh", format=",.1f"),
+            alt.Tooltip("before:Q", title="MWh, year before", format=",.1f")]), "id")
+    return chart.properties(height=height)
 
 
-def inverter_map(data: pd.DataFrame, highest: float) -> alt.LayerChart:
+def inverter_map(data: pd.DataFrame, highest: float, pick: bool = False) -> alt.LayerChart:
     """A row per inverter and a square per day. Days without energy are orange."""
-    data = data.assign(label=data["day"].dt.strftime("%d %b"))
+    data = data.assign(label=data["day"].dt.strftime("%d %b"),
+                       id=data["day"].dt.strftime("%Y-%m-%d"))
     labels = list(data["label"].drop_duplicates())
     base = alt.Chart(data).encode(
         x=alt.X("label:N", sort=labels, title=None, scale=alt.Scale(padding=0),
@@ -194,11 +279,15 @@ def inverter_map(data: pd.DataFrame, highest: float) -> alt.LayerChart:
         color=alt.Color("yield:Q", legend=None,
                         scale=alt.Scale(domain=[0, highest], range=["#e3eefb", "#0f4f9c"])))
     stopped = base.transform_filter("datum.yield <= 0").mark_rect(color=ORANGE)
-    return (worked + stopped).properties(height=26 * data["inverter"].nunique() + 30)
+    chart = worked + stopped
+    if pick:
+        chart += click_area(base, "id", "inverter")
+    return chart.properties(height=26 * data["inverter"].nunique() + 30)
 
 
-def output_line(data: pd.DataFrame, height: int = 170) -> alt.LayerChart:
+def output_line(data: pd.DataFrame, height: int = 170, pick: bool = False) -> alt.LayerChart:
     """Weekly output for the same sunlight, with a gray line at 100% (normal)."""
+    data = data.assign(id=data["time"].dt.strftime("%Y-%m-%d"))
     hover = alt.selection_point(nearest=True, on="pointerover", fields=["time"], empty=False)
     base = alt.Chart(data).encode(
         x=alt.X("time:T", title=None, axis=alt.Axis(grid=False, format="%b %y", tickCount=5)),
@@ -208,6 +297,69 @@ def output_line(data: pd.DataFrame, height: int = 170) -> alt.LayerChart:
         opacity=alt.condition(hover, alt.value(1), alt.value(0)),
         tooltip=[alt.Tooltip("time:T", title="Week from", format="%d %b %Y"),
                  alt.Tooltip("output:Q", title="% of normal", format=".0f")]).add_params(hover)
+    if pick:
+        points = click_nearest(points)
     normal = alt.Chart(pd.DataFrame({"y": [100]})).mark_rule(
         color=GRAY, strokeDash=[4, 4]).encode(y="y:Q")
     return (normal + base.mark_line(color=BLUE, strokeWidth=2) + points).properties(height=height)
+
+
+def lines(data: pd.DataFrame, value: str, group: str, title: str, height: int = 260,
+          time_format: str = "%H:%M", digits: int = 0, day=None) -> alt.LayerChart:
+    """One line per group, such as per inverter."""
+    names = list(data[group].drop_duplicates())
+    scale = alt.Undefined
+    if day is not None:
+        scale = alt.Scale(domain=[f"{day}T05:00:00", f"{day}T20:00:00"], clamp=True)
+        data = data[data["time"].between(f"{day} 05:00", f"{day} 20:00")]
+    hover = alt.selection_point(nearest=True, on="pointerover", fields=["time", group],
+                                empty=False)
+    base = alt.Chart(data).encode(
+        x=alt.X("time:T", title=None, scale=scale,
+                axis=alt.Axis(grid=False, format=time_format, tickCount=6)),
+        y=alt.Y(f"{value}:Q", title=title, axis=alt.Axis(minExtent=30, tickCount=5)),
+        color=alt.Color(f"{group}:N",
+                        scale=alt.Scale(domain=names, range=SERIES[:len(names)]),
+                        legend=alt.Legend(orient="top", title=None, columns=3, labelLimit=140)))
+    points = base.mark_point(filled=True, size=80).encode(
+        opacity=alt.condition(hover, alt.value(1), alt.value(0)),
+        tooltip=[alt.Tooltip(f"{group}:N", title="Line"),
+                 alt.Tooltip("time:T", title="Time", format="%H:%M" if day else "%d %b %Y"),
+                 alt.Tooltip(f"{value}:Q", title=title, format=f".{digits}f")]).add_params(hover)
+    return (base.mark_line(strokeWidth=2) + points).properties(height=height)
+
+
+def spread(values: pd.Series, middle: float, title: str) -> alt.LayerChart:
+    """How often each value occurs, with a dashed line at the middle value."""
+    bars = alt.Chart(pd.DataFrame({"value": values})).mark_bar(color=BLUE, opacity=0.8).encode(
+        x=alt.X("value:Q", bin=alt.Bin(maxbins=40), title=title),
+        y=alt.Y("count():Q", title="Days", axis=alt.Axis(tickCount=4)),
+        tooltip=[alt.Tooltip("value:Q", bin=alt.Bin(maxbins=40), title=title),
+                 alt.Tooltip("count():Q", title="Days")])
+    line = alt.Chart(pd.DataFrame({"x": [middle]})).encode(x="x:Q")
+    return (bars + line.mark_rule(color=INK, strokeDash=[4, 4], strokeWidth=2)
+            + line.mark_text(align="right", dx=-8, color=INK, fontWeight=600).encode(
+                y=alt.value(8), text=alt.value(f"Middle: {middle:.1f}%"))).properties(height=200)
+
+
+def dots(data: pd.DataFrame, value: str, title: str, groups: dict[str, str],
+         line: float | None = None, trend: pd.DataFrame | None = None,
+         height: int = 220) -> alt.LayerChart:
+    """One dot per day, colored by the column 'group'. 'line' is a dashed level and 'trend'
+    the two ends of a straight line."""
+    chart = alt.layer(alt.Chart(data).mark_point(filled=True, size=55, opacity=0.85).encode(
+        x=alt.X("day:T", title=None, axis=alt.Axis(grid=False, format="%d %b", tickCount=8)),
+        y=alt.Y(f"{value}:Q", title=title, scale=alt.Scale(zero=False),
+                axis=alt.Axis(tickCount=5)),
+        color=alt.Color("group:N", scale=alt.Scale(domain=list(groups),
+                                                  range=list(groups.values())),
+                        legend=alt.Legend(orient="top", title=None, labelLimit=300)),
+        tooltip=[alt.Tooltip("day:T", title="Day", format="%d %b %Y"),
+                 alt.Tooltip(f"{value}:Q", title=title, format=".0f")]))
+    if line is not None:
+        chart += alt.Chart(pd.DataFrame({"y": [line]})).mark_rule(
+            color=INK, strokeDash=[4, 4]).encode(y="y:Q")
+    if trend is not None:
+        chart += alt.Chart(trend).mark_line(color=INK, strokeWidth=2).encode(
+            x="day:T", y=f"{value}:Q")
+    return chart.properties(height=height)
