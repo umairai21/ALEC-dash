@@ -8,7 +8,7 @@ import sys
 import psycopg
 from psycopg.conninfo import conninfo_to_dict
 
-from test_vcom_api import ENV_FILE, load_env
+from solar.config import ENV_FILE, load_env
 
 
 def main() -> None:

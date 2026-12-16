@@ -1,34 +1,17 @@
 """Read-only VCOM connection test: session, systems, one abbreviations list.
 
 Makes three GET requests and never prints credentials or personal profile data.
-Run from the project folder:  python scripts/test_vcom_api.py
+Run from the project folder:  .venv/Scripts/python scripts/test_vcom_api.py
 """
 
 import sys
-from pathlib import Path
 
 import httpx
 
+from solar.config import ENV_FILE, load_env
+
 BASE_URL = "https://api.meteocontrol.de/v2/"
-ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
 REQUIRED = ("VCOM_API_KEY", "VCOM_USERNAME", "VCOM_PASSWORD")
-
-
-def load_env(path: Path) -> dict[str, str]:
-    """Read simple KEY=value lines, with optional quotes around the value."""
-    values = {}
-    if not path.exists():
-        return values
-    for line in path.read_text(encoding="utf-8-sig").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
-            value = value[1:-1]
-        values[key.strip()] = value
-    return values
 
 
 def get(client: httpx.Client, path: str):

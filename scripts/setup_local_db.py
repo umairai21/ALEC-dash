@@ -16,7 +16,7 @@ from pathlib import Path
 import psycopg
 from psycopg import sql
 
-from test_vcom_api import ENV_FILE
+from solar.config import ENV_FILE
 
 HOST, PORT = "localhost", 5432
 DB_NAME, APP_USER = "solar", "solar_app"
