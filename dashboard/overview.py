@@ -3,11 +3,9 @@
 import streamlit as st
 
 from data import (REFRESH_SECONDS, age, energy, energy_history, get_alerts, get_sites, number,
-                  period_totals, power_curve, query, today)
+                  period_totals, power_curve, query, today, year_comparison)
 from ui import (card, change, curve, energy_bars, header, period_dropdown, ranking, show,
-                status_badge, stop_without_data)
-
-CHARTS = ["Energy produced", "Best and worst sites"]
+                status_badge, stop_without_data, year_bars)
 
 
 def open_site(name: str) -> None:
@@ -52,6 +50,38 @@ def site_cards(sites, alerts) -> None:
                           on_click=open_site, args=[site.name])
 
 
+def energy_chart(period) -> None:
+    if period.is_one_day:
+        st.markdown(f"#### Power, {period.start:%A %d %B}")
+        data = power_curve(period.start, "")
+        if data.empty:
+            st.info("No detailed data for this day.")
+        else:
+            show(curve(data, "kw", "kW", day=period.start, height=270))
+        return
+    st.markdown(f"#### Energy, {period.label.lower()}")
+    data, time_format = energy_history(period, "")
+    if data.empty:
+        st.info("No finished days in this period yet.")
+    else:
+        show(energy_bars(data, time_format, height=270))
+
+
+def comparison_chart(period, sites) -> None:
+    st.markdown("#### Best and worst sites", help="Energy divided by the size of each site, so "
+                "large and small sites can be compared fairly.")
+    if period.start == today():
+        data = sites.assign(**{"yield": sites["today_kwh"] / sites["kwp"]})
+    else:
+        data = query("""SELECT name, avg(specific_yield) AS yield FROM site_daily
+                        WHERE day BETWEEN :start AND :end GROUP BY name""",
+                     start=period.start, end=period.end)
+    if data["yield"].notna().any():
+        show(ranking(data, "yield", "kWh per kWp per day"))
+    else:
+        st.info("No data for this period.")
+
+
 @st.fragment(run_every=REFRESH_SECONDS)
 def page() -> None:
     if st.session_state.get("go_to"):
@@ -60,11 +90,9 @@ def page() -> None:
     stop_without_data(sites)
     message(alerts)
 
-    left, middle, _ = st.columns([1, 1, 1])
+    left, _ = st.columns([1, 2])
     with left:
         period = period_dropdown("overview")
-    with middle:
-        chart = st.selectbox("Chart", CHARTS, key="overview-chart")
 
     totals = period_totals(period, sites, "")
     priced = int(sites["tariff"].notna().sum())
@@ -85,37 +113,24 @@ def page() -> None:
         st.caption(f"Money saved counts {priced} of {len(sites)} sites, because the others have "
                    "no price per kWh yet.")
 
-    with card("chart"):
-        if chart == CHARTS[1]:
-            st.markdown("#### Energy per kWp")
-            st.caption("Divided by the size of each site, so large and small sites can be "
-                       "compared fairly. Finished days only.")
-            data = query("""SELECT name, avg(specific_yield) AS yield FROM site_daily
-                            WHERE day BETWEEN :start AND :end GROUP BY name""",
-                         start=period.start, end=period.end)
-            if period.start == today():
-                data = sites.assign(**{"yield": sites["today_kwh"] / sites["kwp"]})
-            if data.empty:
-                st.info("No data for this period.")
-            else:
-                show(ranking(data, "yield", "kWh per kWp per day"))
-        elif period.is_one_day:
-            st.markdown(f"#### Power, {period.start:%A %d %B}")
-            data = power_curve(period.start, "")
-            if data.empty:
-                st.info("No detailed data for this day.")
-            else:
-                show(curve(data, "kw", "kW", day=period.start))
-        else:
-            st.markdown(f"#### Energy, {period.label.lower()}")
-            data, time_format = energy_history(period, "")
-            if data.empty:
-                st.info("No finished days in this period yet.")
-            else:
-                show(energy_bars(data, time_format))
+    left, right = st.columns([3, 2])
+    with left, card("energy", height="stretch"):
+        energy_chart(period)
+    with right, card("comparison", height="stretch"):
+        comparison_chart(period, sites)
 
     st.subheader("Your sites", anchor=False)
     site_cards(sites, alerts)
+
+    with card("years"):
+        st.markdown("#### Compared with the year before")
+        new = query("""SELECT name, min(day) AS day FROM site_daily GROUP BY name
+                       HAVING min(day) >= date_trunc('month', current_date) - interval '2 years'
+                       ORDER BY name""")
+        if len(new):
+            st.caption(f"{' and '.join(new['name'])} started during these two years, so the "
+                       "earlier months have less energy.")
+        show(year_bars(year_comparison("")))
 
 
 header("Overview", "How all your solar sites are doing")

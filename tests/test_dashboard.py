@@ -5,6 +5,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
+import pandas as pd
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
@@ -42,12 +43,10 @@ def options(app, label):
     return next(box for box in app.selectbox if box.label == label).options
 
 
-def test_overview_for_every_period_and_chart():
+def test_overview_for_every_period():
     app = open_page("overview.py")
-    for chart in options(app, "Chart"):
-        choose(app, "Chart", chart)
-        for period in options(app, "Time period"):
-            choose(app, "Time period", period)
+    for period in options(app, "Time period"):
+        choose(app, "Time period", period)
 
 
 def test_site_details_for_every_site_and_period():
@@ -73,16 +72,29 @@ def test_alerts_always_start_with_all_sites():
     assert next(box for box in app.selectbox if box.label == "Site").value == "All sites"
 
 
-def test_insights_for_every_question():
+def test_insights_shows_every_answer_for_every_period():
     app = open_page("insights.py")
-    for question in options(app, "What do you want to know?"):
-        choose(app, "What do you want to know?", question)
-
-
-def test_lost_energy_for_every_period():
-    app = open_page("insights.py")
+    assert [box.label for box in app.selectbox] == ["Time period"]  # no question dropdown
+    assert len(app.subheader) == 4
     for period in options(app, "Time period"):
         choose(app, "Time period", period)
+
+
+def test_chart_data_matches_the_daily_totals():
+    from data import inverter_days, query, weekly_output, year_comparison
+    years = year_comparison("")
+    assert len(years) == 12
+    month = years.iloc[-1]
+    for column, start in (("latest", month["time"]),
+                          ("before", month["time"] - pd.DateOffset(years=1))):
+        total = query("SELECT sum(energy_kwh) AS kwh FROM site_daily "
+                      "WHERE date_trunc('month', day::timestamp) = :start",
+                      start=start.to_pydatetime())["kwh"].iloc[0]
+        assert month[column] == pytest.approx(total)
+    days = inverter_days("")
+    assert not days.duplicated(["name", "inverter", "day"]).any()
+    assert days["day"].max() < pd.Timestamp(date.today())
+    assert not weekly_output("").duplicated(["name", "time"]).any()
 
 
 def test_every_alert_has_advice():

@@ -261,3 +261,44 @@ def energy_history(period: Period, key: str) -> tuple[pd.DataFrame, str]:
         WHERE d.day BETWEEN :start AND :end AND (:key = '' OR d.system_key = :key)
         GROUP BY 1 ORDER BY 1""", group=group, start=period.start, end=period.end, key=key)
     return data, label
+
+
+def year_comparison(key: str) -> pd.DataFrame:
+    """Energy in the last 12 finished months, and in the same months a year earlier."""
+    return query("""
+        WITH months AS (
+            SELECT generate_series(date_trunc('month', current_date) - interval '12 months',
+                                   date_trunc('month', current_date) - interval '1 month',
+                                   interval '1 month')::timestamp AS time)
+        SELECT m.time, sum(d.energy_kwh) FILTER (WHERE d.day >= m.time) AS latest,
+               sum(d.energy_kwh) FILTER (WHERE d.day < m.time) AS before
+        FROM months m LEFT JOIN site_daily d
+          ON (:key = '' OR d.system_key = :key)
+         AND date_trunc('month', d.day::timestamp) IN (m.time, m.time - interval '1 year')
+        GROUP BY 1 ORDER BY 1""", key=key)
+
+
+def inverter_days(key: str) -> pd.DataFrame:
+    """kWh per kWp of each inverter on each of the last 90 finished days. 0 = no energy."""
+    return query("""
+        SELECT s.name, d.name AS inverter, t.day,
+               coalesce(i.energy_kwh, 0) / nullif(d.kwp, 0) AS yield
+        FROM devices d JOIN sites s USING (source, system_key)
+        JOIN site_daily t ON t.source = d.source AND t.system_key = d.system_key
+                         AND t.day >= current_date - 90
+        LEFT JOIN inverter_daily i ON i.source = d.source AND i.system_key = d.system_key
+                                  AND i.device_id = d.device_id AND i.day = t.day
+        WHERE d.type = 'inverter' AND (:key = '' OR d.system_key = :key)
+        ORDER BY s.kwp DESC, d.name, t.day""", key=key)
+
+
+def weekly_output(key: str) -> pd.DataFrame:
+    """Energy of each full week in the last year, as a % of normal for the same sunlight."""
+    return query("""
+        SELECT l.name, date_trunc('week', l.day::timestamp) AS time,
+               100 * sum(l.energy_kwh) / nullif(sum(l.expected_kwh), 0) AS output
+        FROM site_losses l
+        WHERE l.day >= date_trunc('week', current_date) - interval '52 weeks'
+          AND l.day < date_trunc('week', current_date)
+          AND (:key = '' OR l.system_key = :key)
+        GROUP BY 1, 2 HAVING count(*) >= 5 ORDER BY 1, 2""", key=key)

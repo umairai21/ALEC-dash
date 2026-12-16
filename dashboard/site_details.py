@@ -4,10 +4,12 @@ import pandas as pd
 import streamlit as st
 
 from advice import alert_cards
-from data import (REFRESH_SECONDS, age, energy, energy_history, get_alerts, get_sites, number,
-                  period_totals, power_curve, query, site_key, sunlight_curve)
+from data import (REFRESH_SECONDS, age, energy, energy_history, get_alerts, get_sites,
+                  inverter_days, number, period_totals, power_curve, query, site_key,
+                  sunlight_curve, weekly_output, year_comparison)
 from ui import (INVERTER_STATUS, ORANGE, card, change, curve, download, energy_bars, header,
-                period_dropdown, show, site_dropdown, status_badge, stop_without_data, table)
+                inverter_map, output_line, period_dropdown, show, site_dropdown, status_badge,
+                stop_without_data, table, year_bars)
 
 
 def production(period, key: str, name: str) -> None:
@@ -64,6 +66,12 @@ def inverters(key: str) -> None:
             format="%.0f%%", min_value=0, max_value=120,
             help="100% = the same as this site's typical inverter, over the last 7 days")
     table(view, columns)
+    days = inverter_days(key)
+    if len(days):
+        st.markdown("#### The last 90 days")
+        st.caption("Each square is one day. Darker blue means more energy, and orange means the "
+                   "inverter made nothing that day.")
+        show(inverter_map(days, days["yield"].max()))
 
 
 def health(key: str) -> None:
@@ -87,6 +95,12 @@ def health(key: str) -> None:
                        height=240, time_format="%d %b", digits=1))
         else:
             st.info("VCOM has no availability figures for this site.")
+    weeks = weekly_output(key)
+    if len(weeks):
+        st.markdown("#### Output for the same sunlight")
+        st.caption("Each week compared with what this site normally makes (100%). A slow fall can "
+                   "mean dusty panels, and a sudden drop usually means equipment was off.")
+        show(output_line(weeks, height=220))
 
 
 @st.fragment(run_every=REFRESH_SECONDS)
@@ -129,6 +143,9 @@ def page() -> None:
     tabs = st.tabs(labels)
     with tabs[0], card("production"):
         production(period, key, name)
+    with tabs[0], card("years"):
+        st.markdown("#### Compared with the year before")
+        show(year_bars(year_comparison(key), height=240))
     with tabs[1], card("inverters"):
         inverters(key)
     with tabs[2], card("health"):
